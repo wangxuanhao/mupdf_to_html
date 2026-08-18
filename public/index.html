@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PDF → HTML / Markdown 转换器（mupdf.js V2）</title>
+<style>
+  :root { --accent: #e0483e; --accent2: #2f6fed; --bg: #f5f6f8; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: #222; }
+  header { background: #fff; padding: 14px 22px; border-bottom: 1px solid #e3e5e8; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; font-weight: 600; }
+  header .sub { color: #777; font-size: 12px; }
+  #dropzone { border: 2px dashed #c3c7cd; border-radius: 8px; padding: 18px; text-align: center; color: #666; cursor: pointer; margin: 16px 22px; background: #fff; transition: all .15s; }
+  #dropzone.drag { border-color: var(--accent); background: #fff3f2; color: var(--accent); }
+  #dropzone input { display: none; }
+  #main { display: flex; gap: 16px; padding: 0 22px 22px; align-items: flex-start; }
+  #left { flex: 1 1 58%; min-width: 320px; }
+  #right { flex: 1 1 42%; min-width: 320px; }
+  .card { background: #fff; border: 1px solid #e3e5e8; border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+  .card h2 { font-size: 14px; margin-bottom: 10px; color: #444; }
+  .card h2 .badge { font-weight: 400; color: #888; font-size: 12px; margin-left: 6px; }
+  #pageNav { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  #pageNav button { border: 1px solid #d5d8dc; background: #fff; border-radius: 6px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
+  #pageNav button:hover { background: #f0f2f5; }
+  #pageNav select { padding: 4px 8px; border-radius: 6px; border: 1px solid #d5d8dc; font-size: 13px; }
+  #previewWrap { position: relative; display: inline-block; margin-top: 10px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.08); border-radius: 4px; overflow: hidden; }
+  #previewWrap img { display: block; max-width: 100%; }
+  .statLine { font-size: 12px; color: #666; margin-top: 8px; }
+  .statLine b { color: var(--accent); }
+  #status { font-size: 12px; color: #888; padding: 0 22px 10px; }
+  #mdCard { display: none; }
+  #mdCard.visible { display: block; }
+  #mdView { max-height: 520px; overflow-y: auto; font-size: 13.5px; line-height: 1.75; padding: 12px 16px; background: #fcfcfd; border: 1px solid #eceef1; border-radius: 6px; }
+  #mdView h1, #mdView h2, #mdView h3 { margin: 0.9em 0 0.4em; }
+  #mdView h1 { font-size: 1.4em; }
+  #mdView h2 { font-size: 1.15em; }
+  #mdView p { margin: 0.5em 0; }
+  #mdView hr { border: none; border-top: 1px solid #dfe2e6; margin: 1em 0; }
+  #mdView strong { font-weight: 800; }
+  #mdView .mdmeta { font-size: 11px; color: #999; font-family: Consolas, monospace; padding: 4px 0 8px; border-bottom: 1px dashed #e0e3e7; margin-bottom: 8px; }
+  .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid #ccc; border-top-color: var(--accent); border-radius: 50%; animation: rot .8s linear infinite; vertical-align: -2px; }
+  @keyframes rot { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>PDF → HTML / Markdown 转换器 <span class="badge">mupdf.js V2</span></h1>
+  <span class="sub">文字排版型输出：SVG 背景 + 绝对定位文本层（可选中复制）；Markdown 保留加粗/颜色/标题</span>
+</header>
+
+<div id="dropzone">
+  📄 拖拽 PDF 到这里，或 <b>点击选择文件</b>
+  <input type="file" id="fileInput" accept="application/pdf,.pdf">
+</div>
+<div id="status"></div>
+
+<div id="main" style="display:none">
+  <div id="left">
+    <div class="card">
+      <h2>页面预览 <span class="badge" id="fileName"></span></h2>
+      <div id="pageNav">
+        <button id="prevBtn">◀ 上一页</button>
+        <span id="pageInd">1 / 1</span>
+        <button id="nextBtn">下一页 ▶</button>
+        <select id="pageSel"></select>
+        <button id="exportHtmlBtn" title="导出 HTML（SVG 背景 + 绝对定位文本层 + 嵌入字体）">⬇ 导出 HTML</button>
+        <button id="exportBtn" title="导出 Markdown（加粗/颜色/标题保留）">⬇ 导出 .md</button>
+        <button id="mdBtn" title="转换并在右侧渲染结果（可与左侧 PDF 对比）">👁 预览</button>
+      </div>
+      <div id="previewWrap"></div>
+      <div class="statLine" id="statLine"></div>
+    </div>
+  </div>
+  <div id="right">
+    <div class="card" id="mdCard">
+      <h2>Markdown 转换结果 <span class="badge" id="mdMeta"></span></h2>
+      <div class="filters" style="margin-bottom:6px">
+        <label style="font-size:12px;color:#555"><input type="checkbox" id="mdFollow" checked> 跟随当前页（与左侧 PDF 对照）</label>
+        <span style="font-size:11px;color:#999;margin-left:8px" id="mdHint"></span>
+      </div>
+      <div id="mdView"></div>
+    </div>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": { "mupdf": "/vendor/mupdf/dist/mupdf.js", "marked": "/vendor/marked/lib/marked.esm.js" } }
+</script>
+<script type="module" src="/app.mjs"></script>
+</body>
+</html>

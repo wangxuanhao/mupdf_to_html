@@ -1,0 +1,38 @@
+Third-Party Notices
+===================
+
+This project (mupdf-bold-poc) is licensed under the GNU Affero General
+Public License v3.0 (see LICENSE). It depends on the following third-party
+component:
+
+mupdf.js
+--------
+- Copyright (C) Artifex Software, Inc. and contributors
+- License: GNU AGPL v3 (or later) / Commercial dual licensing
+- Source: https://github.com/ArtifexSoftware/mupdf.js
+- Installed via npm: mupdf@1.28.0 (see package.json for the exact version)
+
+mupdf.js is used in unmodified form as an npm dependency (JavaScript
+wrapper + MuPDF WebAssembly binary). Its license text is distributed
+with the npm package (node_modules/mupdf/LICENSE) and available at:
+https://www.gnu.org/licenses/agpl-3.0.txt
+
+Under AGPL v3 §5, this notice preserves the original copyright and
+license attribution of the incorporated work. Any modification to
+mupdf.js itself must be marked in accordance with AGPL v3 §5(b).
+
+Copyright / Takedown Contact（侵权联系与处理）
+=============================================
+
+本仓库中的代码与资源均为自研，或按其原始许可证合规使用；因依赖
+mupdf.js（AGPL-3.0），整个仓库对外分发按 AGPL-3.0 执行。若您认为
+本仓库中的任何内容侵犯了您的版权、商标或其它知识产权，请通过以下
+方式联系我们。我们将在核实后尽快（通常 5-7 个工作日内）删除或修改
+相关内容：
+
+- 邮箱: <592157543@qq.com> 
+
+联系时请附上：① 您主张权利的作品/内容描述；② 侵权内容在本仓库中的
+具体位置（文件路径/行号）；③ 您的权利证明或授权说明。我们将依据
+《信息网络传播权保护条例》等规定及时处理。
+

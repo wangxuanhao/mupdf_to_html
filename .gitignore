@@ -1,0 +1,19 @@
+# 依赖
+node_modules/
+
+# 测试产物（含真实个人信息：手机号/身份证号/姓名——禁止入库）
+test
+
+.codefree/
+
+# 业务测试 PDF 源文件（含客户数据）
+*.pdf
+!test/tr2-sample.pdf
+
+# 运行时产物
+*.log
+.DS_Store
+
+# 编辑器
+.vscode/
+.idea/

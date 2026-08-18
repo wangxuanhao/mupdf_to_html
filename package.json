@@ -1,0 +1,22 @@
+{
+  "name": "mupdf-bold-poc",
+  "version": "1.0.0",
+  "description": "PDF → 文字排版型 HTML / Markdown 转换器（mupdf.js，Tr2 描边加粗识别 + ST 渲染层主源）",
+  "license": "AGPL-3.0",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "node test/smoke.test.mjs",
+    "start": "node src/server.mjs",
+    "pdf2md": "node src/pdf2md.mjs"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "dependencies": {
+    "marked": "^18.0.9",
+    "mupdf": "^1.28.0",
+    "puppeteer-core": "^25.6.0"
+  }
+}
