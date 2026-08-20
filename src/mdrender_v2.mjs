@@ -1,4 +1,4 @@
-// mdrender_v2.mjs —— V2 渲染管线（ST 主数据源，唯一主版本）
+﻿// mdrender_v2.mjs —— V2 渲染管线（ST 主数据源，唯一主版本）
 // 架构：StructuredText onChar = 位置/字号/颜色/内容的渲染层权威源；
 //       Device Tr2 = 加粗标注；quad = 水印识别；svg_layer = 背景层。
 // 无 V1 依赖（V1 已整体集约删除）。
@@ -199,11 +199,11 @@ export function renderHtmlPositionedV2(buf, opts = {}) {
           seg = { text: ch.c, x: ch.x, y: ch.y, size: ch.size, color, bold, font: ch.font, lw, key };
         } else if (seg.key === key && Math.abs(ch.y - seg.y) < 1) {
           // 同样式连续字符合并；间隙处理（字符级，汉字正常间距≈1.0×字号）：
-          //   >3×字号 → 切新段（跨列/跨文本对象，对应 V1 splitLineToBlocks 的 em 切块）
+          //   >2×字号 → 切新段(跨文本对象/跨列)（跨列/跨文本对象，对应 V1 splitLineToBlocks 的 em 切块）
           //   >1.15×字号 → 插空格（真实空白，对应 V1 的 spaceRatio）
           const prevX = seg.lastX ?? seg.x;
           const gap = ch.x - prevX;
-          if (gap > ch.size * 3) {
+          if (gap > ch.size * 2) {
             flush();
             seg = { text: ch.c, x: ch.x, y: ch.y, size: ch.size, color, bold, font: ch.font, lw, key, lastX: ch.x };
             continue;
