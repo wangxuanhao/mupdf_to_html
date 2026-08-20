@@ -76,8 +76,12 @@ export function fontFamilyFor(fontName, embedded) {
   return "";
 }
 
-/** 生成 @font-face CSS（嵌入字体 base64）——浏览器/Node 通用（不用 Buffer） */
-export function buildFontFaceCss(fonts) {
+/** 生成 @font-face CSS
+ * basePath 为空 → base64 内联（浏览器版直出单文件；⚠️ 大字体可能超 Chrome CSS token 上限）
+ * basePath 非空 → url(basePath + name) 引用外部字体文件（CLI 默认，规避 token too long）
+ * fontsOut（可选数组）→ 收集字体数据供调用方落盘
+ * maxInlineBytes → 内联模式下，单字体超过该字节数则跳过（Chrome data: URL token 过长会报 css syntax error） */
+export function buildFontFaceCss(fonts, basePath = "", fontsOut = null, maxInlineBytes = 512 * 1024) {
   let css = "";
   const toB64 = (data) => {
     let bin = "";
@@ -89,9 +93,16 @@ export function buildFontFaceCss(fonts) {
   };
   for (const f of fonts.values()) {
     try {
-      const b64 = toB64(f.data);
       const mime = f.type === "FontFile3" ? "font/opentype" : "font/ttf";
-      css += `@font-face{font-family:"${f.name}";src:url(data:${mime};base64,${b64}) format("truetype");font-display:swap;}\n`;
+      if (basePath) {
+        const fname = encodeURIComponent(f.name.replace(/[^A-Za-z0-9+_\-. ]/g, "_")) + ".woff";
+        if (fontsOut) fontsOut.push({ name: fname, data: f.data, mime });
+        css += `@font-face{font-family:"${f.name}";src:url(${basePath}${fname}) format("truetype");font-display:swap;}\n`;
+      } else {
+        if (f.data.length > maxInlineBytes) continue; // 超限字体跳过内联（fallback 字体族接管）
+        const b64 = toB64(f.data);
+        css += `@font-face{font-family:"${f.name}";src:url(data:${mime};base64,${b64}) format("truetype");font-display:swap;}\n`;
+      }
     } catch { /* 单个字体失败跳过 */ }
   }
   return css;

@@ -1,8 +1,8 @@
 // CLI：PDF → HTML（默认，双层：SVG 背景 + 绝对定位文本层，V2 主版本）
 //      PDF → Markdown（-o xxx.md，V2 主版本）
 // usage: node pdf2md.mjs <input.pdf> [-o output.html|output.md] [--pages 1-5] [--scale N] [--no-bg]
-import { readFileSync, writeFileSync } from "node:fs";
-import { basename, extname } from "node:path";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { basename, extname, dirname, join } from "node:path";
 import { renderHtmlPositionedV2, renderMarkdownV2 } from "./mdrender_v2.mjs";
 
 const args = process.argv.slice(2);
@@ -45,9 +45,20 @@ if (wantMd) {
   writeFileSync(outPath, out, "utf8");
   console.log(`✅ Markdown(V2): ${basename(outPath)}（ST 主数据源，加粗/颜色/标题保留）`);
 } else {
-  const html = renderHtmlPositionedV2(buf, { title: basename(pdfPath), ...opts });
+  // 字体默认外置文件：<output 同名>_fonts/*.woff（规避 Chrome CSS token too long）
+  // --font-inline 才 base64 内联（小字体可用；大字体浏览器会报 css syntax error）
+  const outName = basename(outPath).replace(/\.(html|htm)$/i, "");
+  const res = renderHtmlPositionedV2(buf, { title: basename(pdfPath), outName, ...opts });
+  const html = typeof res === "string" ? res : res.html;
   writeFileSync(outPath, html, "utf8");
-  console.log(`✅ HTML(V2): ${basename(outPath)}（ST 主数据源 + Tr2 标注 + SVG 背景层 + 嵌入字体）`);
+  if (typeof res === "object" && res.fonts?.length) {
+    const fontDir = join(dirname(outPath), `${outName}_fonts`);
+    mkdirSync(fontDir, { recursive: true });
+    for (const f of res.fonts) writeFileSync(join(fontDir, f.name), f.data);
+    console.log(`✅ HTML(V2): ${basename(outPath)} + 字体目录 ${outName}_fonts/（${res.fonts.length} 个字体文件）`);
+  } else {
+    console.log(`✅ HTML(V2): ${basename(outPath)}（ST 主数据源 + Tr2 标注 + SVG 背景层）`);
+  }
 }
 
 console.log(`   输出: ${basename(outPath)} | 缩放: ${opts.scale || 1} | ${Date.now() - t0}ms`);

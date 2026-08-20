@@ -31,6 +31,11 @@ function rgbToHex(rgb, blackThreshold) {
   return "#" + [r, g, b].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+/** 页面排版 CSS：每页独立块（居中 + 间距 + 阴影）；页码标签在 page 内左下角 */
+const PAGE_CSS = `body{background:#eceef0;margin:0;padding:16px 0}
+.page{margin:0 auto 24px;box-shadow:0 2px 8px rgba(0,0,0,.18)}
+.pageno-tag{position:absolute;bottom:4px;left:8px;font-size:10px;color:#9aa0a6;user-select:none;z-index:2}`;
+
 /** 水印识别（复用 V1 方案）：quad 上边斜率 ≠0 = 旋转字；同内容旋转字重复 ≥3 = 水印字集 */
 function detectWatermark(chars) {
   const rotCount = new Map(); // 内容 → 出现次数（旋转字）
@@ -63,12 +68,15 @@ export function renderHtmlPositionedV2(buf, opts = {}) {
   const pagesHtml = [];
 
   // 嵌入字体提取（@font-face）：解决浏览器 fallback 字宽与 PDF 嵌入字体不同导致的溢出
+  // 默认外置字体文件（<output>_fonts/*.woff）——base64 内联会超 Chrome CSS token 上限（token too long）
   let fontFaceCss = "";
   let embeddedFonts = new Map();
+  const fontsOut = [];
+  const fontRel = cfg.fontRelPath || `${cfg.outName || "out"}_fonts/`;
   if (cfg.embedFonts) {
     try {
       embeddedFonts = extractEmbeddedFonts(buf);
-      fontFaceCss = buildFontFaceCss(embeddedFonts);
+      fontFaceCss = cfg.fontInline ? buildFontFaceCss(embeddedFonts) : buildFontFaceCss(embeddedFonts, fontRel, fontsOut);
     } catch { fontFaceCss = ""; }
   }
 
@@ -226,14 +234,17 @@ export function renderHtmlPositionedV2(buf, opts = {}) {
     }
 
     pagesHtml.push(
-      `<div class="pageno">第 ${p + 1} 页 / 共 ${pageCount} 页</div>` +
-        `<div class="page" style="position:relative;width:${(W * scale).toFixed(2)}px;height:${(H * scale).toFixed(2)}px;background:#fff">` +
+      `<div class="page" data-pageno="${p + 1}" style="position:relative;width:${(W * scale).toFixed(2)}px;height:${(H * scale).toFixed(2)}px;background:#fff">` +
+        `<span class="pageno-tag">第 ${p + 1} 页 / 共 ${pageCount} 页</span>` +
         bgHtml + spansHtml.join("") + `</div>`
     );
   }
   doc.drop?.();
   const styleTag = fontFaceCss ? `<style>${fontFaceCss}</style>` : "";
-  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>PDF</title>${styleTag}</head><body>${pagesHtml.join("\n")}</body></html>`;
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>PDF</title><style>${PAGE_CSS}</style>${styleTag}</head><body>${pagesHtml.join("\n")}</body></html>`;
+  // 固定返回 { html, fonts } 对象（无嵌入字体时 fonts=[]），统一契约。
+  // 字体提取逻辑见上方 extractEmbeddedFonts(buf)，此处仅包装，不影响字体/坐标/位置推理。
+  return { html, fonts: fontsOut };
 }
 
 function escapeHtml(s) {
