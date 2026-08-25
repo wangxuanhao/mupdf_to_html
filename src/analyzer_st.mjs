@@ -135,3 +135,99 @@ export function collectTr2Spans(buf, pageIndex) {
     .filter((s) => strokeByKey.has(keyOf(s)))
     .map((s) => ({ ...s, lineWidth: strokeByKey.get(keyOf(s)).lineWidth }));
 }
+
+/** 收集"画两遍加粗"字符（fillText 中同一字在近似位置绘制了两次）
+ *  返回 Map<string, number[]>：
+ *    key = `${char}|${y显示坐标距顶.toFixed(1)}|${size.toFixed(1)}`
+ *    value = 命中的 x 坐标数组（每个画两遍对的中心/第一个 x）
+ *  调用方匹配 ST 字符时，除了 key 匹配，还需要 ch.x 与某个命中 x 的距离 < 0.5×字号。
+ *
+ *  原理: 部分 PDF（如联通受理单）用"同一文字偏移 ~0.3pt 画两遍"模拟加粗效果，
+ *  这种既不是 Tr2（没有 strokeText），也不是 Bold 字体族——
+ *  StructuredText 会去重合并成一个字符，加粗信息就丢了。
+ *
+ *  判定(通用, 不写死像素):
+ *    - 同一字形（同 unicode）
+ *    - 同字号（同一行的字）
+ *    - 中心点距离 < 0.15×字号（画两遍偏移典型 0.2~0.3pt，远小于字宽 0.5~1×字号）
+ *    - x、y 都算距离（y 也要看，防止不同行同字误判）
+ *    - 阈值选 0.15×字号：比画两遍偏移(≈0.03×字号)宽 5 倍余量，
+ *      但远小于正常字距(≈0.5~1×字号)，不会把正常相邻的同字（如 "11""00"）误判
+ */
+export function collectDoubleDrawChars(buf, pageIndex) {
+  const doc = mupdf.Document.openDocument(buf, "application/pdf");
+  const page = doc.loadPage(pageIndex);
+  const [x0, y0, x1, y1] = page.getBounds();
+  const pageH = y1 - y0;
+  const dl = page.toDisplayList();
+
+  // 按 (字符 + 字号) 分组，收集每个 glyph 的位置
+  // key = `${char}|${size.toFixed(1)}` -> [{x, yDisp, size}, ...]
+  const glyphMap = new Map();
+
+  function walkGlyphs(text) {
+    text.walk({
+      beginSpan() {},
+      showGlyph(font, trm, glyph, unicode) {
+        if (!unicode) return;
+        const c = String.fromCodePoint(unicode);
+        if (c === " " || c === "\u3000") return;
+        const size = trm[0];
+        // trm[4]/trm[5] 是 glyph 原点 (页面坐标 y 向上)
+        // 转显示坐标（y 距顶）
+        const xDisp = trm[4];
+        const yDisp = pageH - trm[5];
+        const key = `${c}|${size.toFixed(1)}`;
+        if (!glyphMap.has(key)) glyphMap.set(key, []);
+        glyphMap.get(key).push({ x: xDisp, y: yDisp, size });
+      },
+      endSpan() {},
+    });
+  }
+
+  const device = new mupdf.Device({
+    fillText: (text) => walkGlyphs(text),
+  });
+  dl.run(device, mupdf.Matrix.identity);
+  device.close();
+  dl.drop?.();
+  page.drop?.();
+  doc.drop?.();
+
+  // 判定: 同 key 的 glyph 中，找距离 < 0.5×字号 的配对 -> 画两遍加粗
+  // 返回 Map: y/size key -> [命中的 x 坐标...]
+  const result = new Map();
+  for (const [key, glyphs] of glyphMap) {
+    if (glyphs.length < 2) continue;
+    const size = parseFloat(key.split("|")[1]);
+    const tol = size * 0.15; // 容差 = 0.15×字号
+    const char = key.split("|")[0];
+    const hit = new Set();
+    for (let i = 0; i < glyphs.length; i++) {
+      if (hit.has(i)) continue;
+      for (let j = i + 1; j < glyphs.length; j++) {
+        if (hit.has(j)) continue;
+        const dx = Math.abs(glyphs[i].x - glyphs[j].x);
+        const dy = Math.abs(glyphs[i].y - glyphs[j].y);
+        if (dx < tol && dy < tol) {
+          hit.add(i);
+          hit.add(j);
+          break;
+        }
+      }
+    }
+    // 按 y 分组，把命中的 x 收集到结果
+    const byY = new Map();
+    for (const idx of hit) {
+      const g = glyphs[idx];
+      const yKey = `${char}|${g.y.toFixed(1)}|${g.size.toFixed(1)}`;
+      if (!byY.has(yKey)) byY.set(yKey, []);
+      byY.get(yKey).push(g.x);
+    }
+    for (const [yKey, xs] of byY) {
+      // 同一对的两个 x 挨得很近，取第一个作为代表即可（调用方用 tol 匹配）
+      result.set(yKey, xs);
+    }
+  }
+  return result;
+}

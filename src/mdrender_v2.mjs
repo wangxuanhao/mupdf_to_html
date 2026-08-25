@@ -3,7 +3,7 @@
 //       Device Tr2 = 加粗标注；quad = 水印识别；svg_layer = 背景层。
 // 无 V1 依赖（V1 已整体集约删除）。
 import * as mupdf from "mupdf";
-import { collectStChars, collectTr2Spans } from "./analyzer_st.mjs";
+import { collectStChars, collectTr2Spans, collectDoubleDrawChars } from "./analyzer_st.mjs";
 import { collectSvg, renderPageToPng } from "./svg_layer.mjs";
 import { extractEmbeddedFonts, fontFamilyFor, buildFontFaceCss } from "./font_embed.mjs";
 
@@ -63,9 +63,13 @@ function detectWatermark(chars) {
 export function renderHtmlPositionedV2(buf, opts = {}) {
   const cfg = mergeOpts(opts);
   const { scale = 1, bgMode = "svg" } = opts;
+  // 分页渲染：opts.pages={from,to}（0-based, 含端点）仅渲染指定页范围，
+  // 用于大 PDF 分批绕过 mupdf WASM 堆内存上限；默认全量（向后兼容）。
+  const { from = 0, to = Infinity } = opts.pages || {};
   const doc = mupdf.Document.openDocument(buf, "application/pdf");
   const pageCount = doc.countPages();
   const pagesHtml = [];
+  const lastPage = Math.min(to, pageCount - 1); // 真实末页（标签用）
 
   // 嵌入字体提取（@font-face）：解决浏览器 fallback 字宽与 PDF 嵌入字体不同导致的溢出
   // 默认外置字体文件（<output>_fonts/*.woff）——base64 内联会超 Chrome CSS token 上限（token too long）
@@ -80,7 +84,7 @@ export function renderHtmlPositionedV2(buf, opts = {}) {
     } catch { fontFaceCss = ""; }
   }
 
-  for (let p = 0; p < pageCount; p++) {
+  for (let p = from; p <= lastPage; p++) {
     const { chars, W, H, bounds } = collectStChars(buf, p);
     const [bx0, by0] = bounds;
     if (W <= 0 || H <= 0) continue;
@@ -96,13 +100,17 @@ export function renderHtmlPositionedV2(buf, opts = {}) {
     // 过滤水印字：旋转且内容在水印字集（≥3 次重复）→ 不渲染（保留真实内容）
     const kept = chars.filter((ch) => !(isRot(ch) && wmChars.has(ch.c)));
 
-    // Tr2 加粗标注：Device span 文本匹配 ST 行，命中区段字符标 bold（带线宽）
+    // 加粗标注: 1) Tr2 描边伪粗体 (fill+stroke)  2) 画两遍加粗 (同位置重复绘制)
     let tr2Spans = [];
+    let ddChars = new Set();
     try {
       tr2Spans = collectTr2Spans(buf, p);
     } catch { /* 标注失败不影响渲染 */ }
+    try {
+      ddChars = collectDoubleDrawChars(buf, p);
+    } catch { /* 标注失败不影响渲染 */ }
     const boldChars = new Map(); // char → lineWidth
-    if (tr2Spans.length) {
+    if (tr2Spans.length || ddChars.size) {
       // 行聚类（用于文本匹配）
       const lines = [];
       for (const ch of kept) {
@@ -112,38 +120,64 @@ export function renderHtmlPositionedV2(buf, opts = {}) {
         l.chars.push(ch);
       }
       for (const l of lines) l.chars.sort((a, b) => a.x - b.x);
-      const lineIdx = lines.map((line) => {
-        const nz = line.chars.filter((c) => c.c !== " " && c.c !== "\u3000");
-        return { nz, text: nz.map((c) => c.c).join("") };
-      });
-      for (const sp of tr2Spans) {
-        const t = (sp.text || "").replace(/[\s\u3000]/g, "");
-        if (t.length < 2) continue;
-        // 找匹配行（文本包含 + x 距离最近）
-        let best = null, bestDist = Infinity;
-        for (const li of lineIdx) {
-          let idx = li.text.indexOf(t);
-          while (idx >= 0) {
-            const firstCh = li.nz[idx];
-            const dx = firstCh ? Math.abs(firstCh.x - sp.start[0]) : Infinity;
-            const dist = dx / (sp.size || 10);
-            if (dist < bestDist) {
-              bestDist = dist;
-              best = { li, idx };
+      // 1) Tr2 span 级匹配 -> 标字符
+      if (tr2Spans.length) {
+        const lineIdx = lines.map((line) => {
+          const nz = line.chars.filter((c) => c.c !== " " && c.c !== "\u3000");
+          return { nz, text: nz.map((c) => c.c).join("") };
+        });
+        for (const sp of tr2Spans) {
+          const t = (sp.text || "").replace(/[\s\u3000]/g, "");
+          if (t.length < 2) continue;
+          let best = null, bestDist = Infinity;
+          for (const li of lineIdx) {
+            let idx = li.text.indexOf(t);
+            while (idx >= 0) {
+              const firstCh = li.nz[idx];
+              const dx = firstCh ? Math.abs(firstCh.x - sp.start[0]) : Infinity;
+              const dist = dx / (sp.size || 10);
+              if (dist < bestDist) {
+                bestDist = dist;
+                best = { li, idx };
+              }
+              idx = li.text.indexOf(t, idx + 1);
             }
-            idx = li.text.indexOf(t, idx + 1);
+          }
+          if (!best) continue;
+          const lw = sp.lineWidth || 0.36;
+          for (let k = best.idx; k < best.idx + t.length; k++) {
+            if (best.li.nz[k]) {
+              const existing = boldChars.get(best.li.nz[k]) || 0;
+              boldChars.set(best.li.nz[k], Math.max(existing, lw));
+            }
           }
         }
-        if (!best) continue;
-        // 命中区段标粗（带线宽）
-        const lw = sp.lineWidth || 0.36;
-        for (let k = best.idx; k < best.idx + t.length; k++) {
-          if (best.li.nz[k]) boldChars.set(best.li.nz[k], lw);
+      }
+      // 2) 画两遍加粗: 字符级 (同字形 + 近似位置 = 重叠绘制) -> 标字符
+      //    判定: x 和 y 距离都 < 0.5×字号 (字体重叠度 > 50%)
+      //    线宽取 0.3pt (典型画两遍偏移量模拟描边效果)
+      if (ddChars.size > 0) {
+        for (const ch of kept) {
+          if (!ch.c || ch.c === " " || ch.c === "\u3000") continue;
+          const key = `${ch.c}|${ch.y.toFixed(1)}|${ch.size.toFixed(1)}`;
+          const ddxs = ddChars.get(key);
+          if (!ddxs || !ddxs.length) continue;
+          // 找最近的命中 x, 距离 < 0.15×字号 才算
+          const tol = ch.size * 0.15;
+          let minDx = Infinity;
+          for (const dx of ddxs) {
+            const d = Math.abs(dx - ch.x);
+            if (d < minDx) minDx = d;
+          }
+          if (minDx < tol) {
+            const existing = boldChars.get(ch) || 0;
+            boldChars.set(ch, Math.max(existing, 0.3));
+          }
         }
       }
-    }
+      }
 
-    // 3) 行聚类 + 行内排序（保留空白字符）
+      // 3) 行聚类 + 行内排序（保留空白字符）
     const lines = [];
     for (const ch of kept) {
       let l = null;
@@ -191,6 +225,14 @@ export function renderHtmlPositionedV2(buf, opts = {}) {
         // 跳过空白字符：ST 空格 origin x 与相邻字符相同（不占 advance），独立输出会与正文重叠
         // （V1 clusterLines 过滤纯空白 span；V2 用 x 间隙插空格代替，空白不建 seg）
         if (ch.c === " " || ch.c === "\u3000") continue;
+        // 画两遍字符合并去重：同一行内相邻两个相同字符、x 距离 < 0.15×字号
+        // → 说明是"画两遍加粗" mupdf ST 没去重的重复字符，跳过第二个
+        //   （正常汉字间距 ≈ 1×字号，数字间距 ≈ 0.5×字号，画两遍偏移 ≈ 0.03×字号）
+        const prevX = seg ? (seg.lastX ?? seg.x) : null;
+        if (seg && seg.text && ch.c === seg.text[seg.text.length - 1] && prevX !== null) {
+          const gap = ch.x - prevX;
+          if (gap > 0 && gap < ch.size * 0.15) continue;
+        }
         const lw = boldChars.get(ch);
         const bold = !!lw;
         const color = ch.color;
@@ -265,11 +307,12 @@ function collectPageSegs(buf, p) {
   };
   const kept = chars.filter((ch) => !(isRot(ch) && wmChars.has(ch.c)));
 
-  // Tr2 加粗标注（复用 HTML 逻辑）
+  // Tr2 加粗标注（fill+stroke 描边伪粗体）+ 画两遍加粗（同位置重复绘制模拟粗体）
   const boldChars = new Map();
   try {
     const tr2Spans = collectTr2Spans(buf, p);
-    if (tr2Spans.length) {
+    const ddChars = collectDoubleDrawChars(buf, p);
+    if (tr2Spans.length || ddChars.size) {
       const lines = [];
       for (const ch of kept) {
         let l = null;
@@ -282,6 +325,7 @@ function collectPageSegs(buf, p) {
         const nz = line.chars.filter((c) => c.c !== " " && c.c !== "\u3000");
         return { nz, text: nz.map((c) => c.c).join("") };
       });
+      // 1) Tr2 span 级匹配 -> 标字符
       for (const sp of tr2Spans) {
         const t = (sp.text || "").replace(/[\s\u3000]/g, "");
         if (t.length < 2) continue;
@@ -299,7 +343,31 @@ function collectPageSegs(buf, p) {
         if (!best) continue;
         const lw = sp.lineWidth || 0.36;
         for (let k = best.idx; k < best.idx + t.length; k++) {
-          if (best.li.nz[k]) boldChars.set(best.li.nz[k], lw);
+          if (best.li.nz[k]) {
+            const existing = boldChars.get(best.li.nz[k]) || 0;
+            boldChars.set(best.li.nz[k], Math.max(existing, lw));
+          }
+        }
+      }
+      // 2) 画两遍加粗: 字符级匹配 (同字形 + 近似位置 = 重叠绘制) -> 标字符
+      //    判定: x 和 y 距离都 < 0.5×字号 (字体重叠度 > 50%)
+      //    线宽取 0.3pt (典型画两遍偏移量模拟描边效果)
+      if (ddChars.size > 0) {
+        for (const ch of kept) {
+          if (!ch.c || ch.c === " " || ch.c === "\u3000") continue;
+          const key = `${ch.c}|${ch.y.toFixed(1)}|${ch.size.toFixed(1)}`;
+          const ddxs = ddChars.get(key);
+          if (!ddxs || !ddxs.length) continue;
+          const tol = ch.size * 0.15;
+          let minDx = Infinity;
+          for (const dx of ddxs) {
+            const d = Math.abs(dx - ch.x);
+            if (d < minDx) minDx = d;
+          }
+          if (minDx < tol) {
+            const existing = boldChars.get(ch) || 0;
+            boldChars.set(ch, Math.max(existing, 0.3));
+          }
         }
       }
     }
@@ -327,6 +395,11 @@ function pageToMdLines(buf, p) {
     const segs = [];
     let seg = null;
     for (const ch of line.chars) {
+      // 画两遍字符合并去重：相邻同字、x 距离 < 0.15×字号 → 跳过重复
+      if (seg && seg.text && ch.c === seg.text[seg.text.length - 1]) {
+        const gap = ch.x - (seg.lastX ?? seg.x);
+        if (gap > 0 && gap < ch.size * 0.15) continue;
+      }
       const lw = boldChars.get(ch);
       const color = ch.color;
       const key = `${!!lw}|${color ? color.map((v) => v.toFixed(2)).join(",") : ""}|${ch.size.toFixed(2)}`;
